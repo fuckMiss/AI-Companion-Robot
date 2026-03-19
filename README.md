@@ -1,8 +1,8 @@
 # 🤖 AI 陪伴机器人
 
-完整的 AI 陪伴机器人项目，集成了先进的三层记忆系统、智能成本控制和实时流式处理能力。
+完整的 AI 陪伴机器人项目，集成了先进的三层记忆系统、智能成本控制、实时流式处理能力和**多模型 LLM 支持**。
 
-**技术栈**: FastAPI + React + PostgreSQL + Redis + Claude API + WebSocket
+**技术栈**: FastAPI + React + PostgreSQL + Redis + 多家 LLM 提供商 (Claude/DeepSeek/OpenAI/豆包) + WebSocket
 
 ---
 
@@ -37,6 +37,12 @@
 - 令牌刷新机制
 - 权限管理
 
+### 🤖 多模型 LLM 支持
+- **支持多家 LLM 提供商**: Claude、DeepSeek、OpenAI、豆包（字节跳动）
+- **可插拔架构**: 轻松添加新的 LLM 提供商
+- **配置驱动**: 通过环境变量切换模型，无需修改代码
+- **统一 API**: 所有模型使用相同的调用接口
+
 ### 📊 架构优化
 - 5 层逻辑分区设计 (校验 → 数据 → 上下文 → 模型 → 后处理)
 - 单一职责原则
@@ -53,33 +59,92 @@
 - Node.js 16+
 - PostgreSQL 12+
 - Redis 6+
-- Claude API Key (Anthropic)
+- 至少一个 LLM API Key (Claude/DeepSeek/OpenAI/豆包之一)
 
 ### 1️⃣ 后端启动
 
+#### 步骤 1: 配置数据库（重要！）
+
+如果使用 PostgreSQL 本地认证（peer authentication），需要特殊配置。参见 [PostgreSQL 配置说明](#postgresql-配置说明)。
+
+#### 步骤 2: 环境变量配置
+
 ```bash
-# 进入后端目录
 cd backend
 
+# 创建 .env 文件
+cat > .env << 'EOF'
+# 数据库
+DATABASE_URL=postgresql://postgres:password@localhost:5432/ai_companion
+
+# Redis
+REDIS_URL=redis://localhost:6379/0
+
+# 应用配置
+SECRET_KEY=your-secret-key-change-in-production-very-long-string
+DEBUG=True
+
+# LLM 配置 - 选择一个提供商
+# 选项: claude | deepseek | openai | doubao
+LLM_PROVIDER=deepseek
+
+# Claude (Anthropic) 配置
+# 获取 API Key: https://console.anthropic.com/
+CLAUDE_API_KEY=sk-ant-...
+CLAUDE_MODEL=claude-3-sonnet-20240229
+
+# DeepSeek 配置
+# 获取 API Key: https://platform.deepseek.com/
+DEEPSEEK_API_KEY=sk-...
+DEEPSEEK_MODEL=deepseek-chat
+
+# OpenAI 配置
+# 获取 API Key: https://platform.openai.com/
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-3.5-turbo
+OPENAI_BASE_URL=https://api.openai.com/v1
+
+# 豆包（字节跳动）配置
+# 获取 API Key: https://console.volcengine.com/
+DOUBAO_API_KEY=your_key_here
+DOUBAO_MODEL=doubao-pro
+EOF
+```
+
+#### 步骤 3: 创建虚拟环境并安装依赖
+
+```bash
 # 创建虚拟环境
 python -m venv venv
 source venv/bin/activate  # Windows: venv\Scripts\activate
 
 # 安装依赖
 pip install -r requirements.txt
+```
 
-# 配置环境变量
-export CLAUDE_API_KEY=your_api_key_here
-export DATABASE_URL=postgresql://user:password@localhost:5432/ai_companion
-export REDIS_URL=redis://localhost:6379/0
-export SECRET_KEY=your_secret_key
-export DEBUG=True
+#### 步骤 4: 初始化数据库
 
-# 初始化数据库
+```bash
+# 使用 Python 模块运行方式（推荐）
+python -m scripts.init_db
+
+# 或直接运行脚本
 python scripts/init_db.py
+```
 
-# 启动开发服务器
+✅ 这会创建：
+- 数据库表结构
+- 默认管理员用户：`admin` / `admin123`
+- 默认 AI 角色：`智能助手`
+
+#### 步骤 5: 启动后端服务器
+
+```bash
+# 开发环境（自动重载）
 uvicorn app.main:app --reload
+
+# 生产环境
+uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 ✅ 后端运行在 `http://localhost:8000`
@@ -107,15 +172,89 @@ npm run dev
 - **API 文档**: `http://localhost:8000/docs`
 - **ReDoc 文档**: `http://localhost:8000/redoc`
 
+**First Login**: 使用默认凭证
+- Username: `admin`
+- Password: `admin123`
+
+---
+
+## 🔧 PostgreSQL 配置说明
+
+### 问题：peer 认证错误
+
+如果遇到错误：`FATAL: Peer authentication failed for user "postgres"`
+
+这是因为 PostgreSQL 默认使用 peer 认证（对本地连接）。
+
+### 解决方案 1: 使用 Password 认证（推荐用于开发）
+
+编辑 PostgreSQL 配置文件：
+
+```bash
+# Linux/macOS
+sudo nano /etc/postgresql/*/main/pg_hba.conf
+
+# 找到这一行：
+# local   all             all                                     peer
+
+# 改为：
+local   all             all                                     password
+
+# 然后重启 PostgreSQL
+sudo service postgresql restart  # Linux
+brew services restart postgresql  # macOS
+```
+
+### 解决方案 2: 使用 PostgreSQL Docker 容器
+
+```bash
+docker run --name postgres_ai \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_DB=ai_companion \
+  -p 5432:5432 \
+  -d postgres:15
+
+# 然后使用
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/ai_companion
+```
+
+### 解决方案 3: 在 .env 中使用完整连接字符串
+
+```env
+DATABASE_URL=postgresql://postgres:your_password@localhost:5432/ai_companion
+```
+
 ---
 
 ## 📚 使用指南
+
+### 🔄 切换 LLM 提供商
+
+只需修改 `.env` 文件中的 `LLM_PROVIDER` 变量，无需修改代码：
+
+```bash
+# 使用 DeepSeek
+LLM_PROVIDER=deepseek
+
+# 使用 OpenAI
+LLM_PROVIDER=openai
+
+# 使用 Claude
+LLM_PROVIDER=claude
+
+# 使用豆包
+LLM_PROVIDER=doubao
+```
+
+然后重启服务器即可。
 
 ### 🌐 Web 界面
 
 1. **注册账户**
    - 访问 `http://localhost:3000`
    - 点击"注册"创建新账户
+   - 或使用默认账户登录
 
 2. **创建角色**
    - 在角色管理页面创建自定义 AI 角色
@@ -131,33 +270,31 @@ npm run dev
 #### 认证
 
 ```bash
-# 注册
-curl -X POST "http://localhost:8000/api/auth/register" \
-  -H "Content-Type: application/json" \
-  -d '{"username":"user123","password":"pass123"}'
-
-# 登录
+# 登录（获取 Token）
 curl -X POST "http://localhost:8000/api/auth/login" \
   -H "Content-Type: application/json" \
-  -d '{"username":"user123","password":"pass123"}'
+  -d '{"username":"admin","password":"admin123"}'
 
 # 返回示例
 {
   "access_token": "eyJhbGc...",
+  "refresh_token": "eyJhbGc...",
   "token_type": "bearer"
 }
 ```
 
-#### 角色管理
+#### 使用 Token 访问受保护端点
 
 ```bash
+TOKEN="your_access_token_here"
+
 # 获取所有角色
 curl -X GET "http://localhost:8000/api/characters/" \
-  -H "Authorization: Bearer YOUR_TOKEN"
+  -H "Authorization: Bearer $TOKEN"
 
 # 创建角色
 curl -X POST "http://localhost:8000/api/characters/" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "name": "小助手",
@@ -171,17 +308,13 @@ curl -X POST "http://localhost:8000/api/characters/" \
 ```bash
 # 创建对话
 curl -X POST "http://localhost:8000/api/conversations/" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"character_id": 1}'
+  -d '{"character_id": 1, "title": "我的第一个对话"}'
 
 # 获取对话列表
 curl -X GET "http://localhost:8000/api/conversations/" \
-  -H "Authorization: Bearer YOUR_TOKEN"
-
-# 获取对话历史
-curl -X GET "http://localhost:8000/api/conversations/1/messages" \
-  -H "Authorization: Bearer YOUR_TOKEN"
+  -H "Authorization: Bearer $TOKEN"
 ```
 
 #### 发送消息
@@ -189,7 +322,7 @@ curl -X GET "http://localhost:8000/api/conversations/1/messages" \
 ```bash
 # HTTP 流式响应（Server-Sent Events）
 curl -X POST "http://localhost:8000/api/chat/1/message" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"content": "你好，请介绍一下自己"}'
 

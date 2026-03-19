@@ -19,6 +19,7 @@ class UserLogin(BaseModel):
 
 class User(UserBase):
     id: int
+    avatar_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

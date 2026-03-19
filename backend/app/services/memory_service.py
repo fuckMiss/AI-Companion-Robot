@@ -1,5 +1,6 @@
 import redis
 import json
+import logging
 from app.core.config import settings
 from typing import Optional, List, Dict
 from datetime import datetime, timedelta
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.models.models import MemorySummary, MemoryConfig, Message
 from app.services.cost_controller import CostController, CostConfig
 
+logger = logging.getLogger(__name__)
 
 class MemoryService:
     """
@@ -26,9 +28,17 @@ class MemoryService:
         self.cost_controller = CostController()
         try:
             self.redis_client = redis.from_url(self.redis_url, decode_responses=True)
-            self.redis_client.ping()
+            # 使用 connection_pool 的 ping 而不是 client 的 ping，防止递归
+            self.redis_client.connection_pool.connection_kwargs.get('host')
+            try:
+                # 尝试 PING，但设置短超时
+                self.redis_client.ping()
+                logger.info("✅ Redis 连接成功")
+            except redis.ConnectionError as conn_err:
+                logger.warning(f"⚠️ Redis 连接失败（但继续运行）: {conn_err}")
+                self.redis_client = None
         except Exception as e:
-            print(f"Redis 连接失败: {e}")
+            logger.warning(f"⚠️ Redis 初始化失败（但继续运行）: {e}")
             self.redis_client = None
 
     # ========================

@@ -4,14 +4,15 @@
 架构：结构收敛优化版本
 - 合并了 MessageHandler 和 ContextBuilder 的功能
 - 保留 SummaryService 作为独立外部组件
+- 使用统一的 LLM Provider 架构支持多家模型
 - 目标：280 行代码，8 个方法，单文件完整逻辑
 """
 
 from sqlalchemy.orm import Session
 from app.models.models import User, Character, Conversation, Message
-from app.services.claude_service import ClaudeService
+from app.services.unified_llm_service import UnifiedLLMService
 from app.services.memory_service import MemoryService
-from app.api.handlers.summary_service import SummaryService as SummarySvc
+from app.api.handlers.summary_service import SummaryManager
 from typing import AsyncIterator, Dict, Optional, Tuple, List
 import logging
 
@@ -38,10 +39,11 @@ class ChatEngine:
     """
 
     def __init__(self):
-        """初始化聊天引擎 - 仅注入核心服务，无过度抽象"""
-        self.claude_service = ClaudeService()
+        """初始化聊天引擎 - 注入统一的 LLM 服务和其他核心服务"""
+        self.llm_service = UnifiedLLMService()  # 使用统一的 LLM 服务
         self.memory_service = MemoryService()
-        self.summary_service = SummarySvc()
+        self.summary_manager = SummaryManager()
+        logger.info(f"聊天引擎已初始化，使用 LLM 服务: {self.llm_service.provider.__class__.__name__}")
 
     # 公开接口（2 个方法）
     async def process_message(
@@ -325,8 +327,8 @@ class ChatEngine:
         temperature: float = 0.7,
         max_output_tokens: Optional[int] = None,
     ) -> str:
-        """调用 Claude API 获取单次完整回复"""
-        response = await self.claude_service.get_response_with_context(
+        """调用 LLM 获取单次完整回复"""
+        response = await self.llm_service.get_response_with_context(
             user_message=user_message,
             context=context,
             temperature=temperature,
@@ -342,9 +344,9 @@ class ChatEngine:
         temperature: float = 0.7,
         max_output_tokens: Optional[int] = None,
     ) -> AsyncIterator[str]:
-        """流式调用 Claude API 获取回复"""
+        """流式调用 LLM 获取回复"""
         try:
-            async for chunk in self.claude_service.stream_response_with_context(
+            async for chunk in self.llm_service.stream_response_with_context(
                 user_message=user_message,
                 context=context,
                 temperature=temperature,
@@ -389,11 +391,11 @@ class ChatEngine:
             return None
 
         try:
-            summary_data = await self.summary_service.generate_and_save_summary(
+            summary_data = await self.summary_manager.generate_and_save_summary(
                 db, conversation_id, summarize_interval
             )
             if summary_data:
-                event_data = self.summary_service.get_summary_event_data(summary_data)
+                event_data = self.summary_manager.get_summary_event_data(summary_data)
                 logger.info(
                     f"✅ 摘要已生成 对话={conversation_id} "
                     f"消息数={summary_data.get('message_count')} "

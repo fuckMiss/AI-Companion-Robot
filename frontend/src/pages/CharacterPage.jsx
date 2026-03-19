@@ -10,6 +10,8 @@ function CharacterPage() {
   const { characters, setCharacters } = useChatStore()
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
+  const [showDetailModal, setShowDetailModal] = useState(false)
+  const [detailCharacter, setDetailCharacter] = useState(null)
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -64,8 +66,13 @@ function CharacterPage() {
     setShowForm(true)
   }
 
+  const handleViewDetail = (character) => {
+    setDetailCharacter(character)
+    setShowDetailModal(true)
+  }
+
   const handleDelete = async (id) => {
-    if (window.confirm('确定要删除这个角色吗？')) {
+    if (window.confirm('确定要删除这个角色吗?')) {
       try {
         await characterAPI.delete(id)
         loadCharacters()
@@ -131,6 +138,12 @@ function CharacterPage() {
               </div>
               <div className="character-actions">
                 <button
+                  onClick={() => handleViewDetail(character)}
+                  className="btn btn-secondary"
+                >
+                  查看详情
+                </button>
+                <button
                   onClick={() => handleEdit(character)}
                   className="btn btn-secondary"
                 >
@@ -148,6 +161,86 @@ function CharacterPage() {
           ))}
         </div>
       </div>
+
+      {showDetailModal && detailCharacter && (
+        <div className="modal">
+          <div className="modal-content" style={{ maxWidth: '600px' }}>
+            <div className="modal-header">
+              <h2>{detailCharacter.name} - 详情</h2>
+              <button 
+                className="close-btn" 
+                onClick={() => setShowDetailModal(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ padding: '20px', overflowY: 'auto', maxHeight: '70vh' }}>
+              {detailCharacter.avatar && (
+                <div style={{ marginBottom: '20px', textAlign: 'center' }}>
+                  <img 
+                    src={detailCharacter.avatar} 
+                    alt={detailCharacter.name}
+                    style={{ maxWidth: '150px', borderRadius: '8px' }}
+                  />
+                </div>
+              )}
+              <div style={{ marginBottom: '15px' }}>
+                <strong>角色名称:</strong>
+                <p style={{ margin: '5px 0', whiteSpace: 'pre-wrap' }}>
+                  {detailCharacter.name}
+                </p>
+              </div>
+              <div style={{ marginBottom: '15px' }}>
+                <strong>角色描述:</strong>
+                <p style={{ margin: '5px 0', whiteSpace: 'pre-wrap' }}>
+                  {detailCharacter.description}
+                </p>
+              </div>
+              <div style={{ marginBottom: '15px' }}>
+                <strong>性格设定:</strong>
+                <p style={{ margin: '5px 0', whiteSpace: 'pre-wrap' }}>
+                  {detailCharacter.personality}
+                </p>
+              </div>
+              <div style={{ marginBottom: '15px' }}>
+                <strong>系统提示词:</strong>
+                <p 
+                  style={{ 
+                    margin: '5px 0', 
+                    whiteSpace: 'pre-wrap',
+                    background: '#f5f5f5',
+                    padding: '10px',
+                    borderRadius: '4px',
+                    fontFamily: 'monospace',
+                    fontSize: '12px'
+                  }}
+                >
+                  {detailCharacter.system_prompt}
+                </p>
+              </div>
+              <div style={{ marginBottom: '15px' }}>
+                <strong>声音:</strong>
+                <p style={{ margin: '5px 0' }}>
+                  {detailCharacter.voice}
+                </p>
+              </div>
+            </div>
+            <div style={{ padding: '15px', borderTop: '1px solid #eee' }}>
+              <button
+                onClick={() => {
+                  setDetailCharacter(null)
+                  setShowDetailModal(false)
+                  handleEdit(detailCharacter)
+                }}
+                className="btn btn-primary"
+                style={{ width: '100%' }}
+              >
+                编辑此角色
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showForm && (
         <div className="modal">

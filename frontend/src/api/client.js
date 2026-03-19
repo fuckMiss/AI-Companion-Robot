@@ -61,4 +61,27 @@ export const chatAPI = {
     api.post(`/api/chat/${conversationId}/message`, { content }),
 }
 
+// 用户相关 API
+export const userAPI = {
+  me: () => api.get('/api/users/me'),
+  uploadAvatar: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/api/users/me/avatar', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+}
+
+// 多模态（图片上传预留）
+export const mediaAPI = {
+  uploadImage: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/api/media/images', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+}
+
 export default api

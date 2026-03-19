@@ -5,7 +5,6 @@
 from sqlalchemy.orm import Session
 from app.models.models import Message
 from app.services.memory_service import MemoryService
-from app.services.summary_service import SummaryService
 from typing import Dict, List, Optional
 import logging
 
@@ -26,7 +25,17 @@ class SummaryManager:
     def __init__(self):
         """初始化摘要管理器"""
         self.memory_service = MemoryService()
-        self.summary_service = SummaryService()
+        # 延迟初始化 summary_service 以避免循环导入
+        self._summary_service = None
+
+    @property
+    def summary_service(self):
+        """延迟加载 summary_service"""
+        if self._summary_service is None:
+            # 在需要时导入和创建
+            from app.services.summary_service import SummaryService
+            self._summary_service = SummaryService()
+        return self._summary_service
 
     def should_summarize(
         self,
@@ -143,7 +152,3 @@ class SummaryManager:
             "tokens_used": summary_data.get("tokens_used", 0),
             "summary": summary_data.get("summary", ""),
         }
-
-
-# 别名支持：保持向后兼容性，同时支持新导入方式
-SummaryService = SummaryManager

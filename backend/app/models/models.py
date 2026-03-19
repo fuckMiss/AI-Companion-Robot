@@ -11,6 +11,7 @@ class User(Base):
     username = Column(String(50), unique=True, index=True)
     email = Column(String(100), unique=True, index=True)
     password_hash = Column(String(255))
+    avatar_url = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -64,7 +65,8 @@ class Message(Base):
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
     role = Column(String(10))  # "user" 或 "assistant"
     content = Column(Text)
-    metadata = Column(JSON, nullable=True)
+    # metadata = Column(JSON, nullable=True)
+    meta_data = Column(JSON, nullable=True, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # 关系

@@ -237,3 +237,29 @@
   border-radius: 24px;
   padding: 10px 24px;
 }
+
+/* 流式消息样式 */
+.message.streaming {
+  opacity: 0.95;
+}
+
+.message.streaming .message-content {
+  background: #e8f5f0;
+  color: #333;
+}
+
+/* 光标动画 */
+.typing-cursor {
+  display: inline-block;
+  animation: cursor-blink 1s ease-in-out infinite;
+  margin-left: 2px;
+}
+
+@keyframes cursor-blink {
+  0%, 49%, 100% {
+    opacity: 1;
+  }
+  50%, 99% {
+    opacity: 0;
+  }
+}

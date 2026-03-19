@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useAuthStore, useChatStore } from '../store'
-import { characterAPI, conversationAPI, chatAPI } from '../api/client'
+import { characterAPI, conversationAPI, mediaAPI, userAPI } from '../api/client'
 import { ChatWebSocket } from '../utils/websocket'
+import { SSEChatService } from '../services/chatStream'
 import './ChatPage.css'
 
 function ChatPage() {
+  const navigate = useNavigate()
   const { logout } = useAuthStore()
   const token = useAuthStore((state) => state.token)
   const {
@@ -23,6 +26,8 @@ function ChatPage() {
 
   const [inputValue, setInputValue] = useState('')
   const [loading, setLoading] = useState(false)
+  const [isListening, setIsListening] = useState(false)
+  const [currentUser, setCurrentUser] = useState(null)
   const [showCharacterModal, setShowCharacterModal] = useState(false)
   const [characterForm, setCharacterForm] = useState({
     name: '',
@@ -33,22 +38,39 @@ function ChatPage() {
   })
   const [showNewConversation, setShowNewConversation] = useState(false)
   const [newConversationTitle, setNewConversationTitle] = useState('')
+  const [assistantChunks, setAssistantChunks] = useState('')
+  const assistantChunksRef = useRef('')
+  const streamRafRef = useRef(null)
   const messagesEndRef = useRef(null)
   const wsRef = useRef(null)
 
+  const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    // 流式期间频繁滚动会造成明显卡顿；仅在非流式时用 smooth
+    const behavior = assistantChunksRef.current ? 'auto' : 'smooth'
+    messagesEndRef.current?.scrollIntoView({ behavior })
   }
 
   useEffect(() => {
     scrollToBottom()
-  }, [messages])
+  }, [messages, assistantChunks])
 
   // 加载角色和对话
   useEffect(() => {
+    loadMe()
     loadCharacters()
     loadConversations()
   }, [])
+
+  const loadMe = async () => {
+    try {
+      const res = await userAPI.me()
+      setCurrentUser(res.data)
+    } catch (err) {
+      console.error('加载用户信息失败:', err)
+    }
+  }
 
   const loadCharacters = async () => {
     try {
@@ -93,12 +115,44 @@ function ChatPage() {
     wsRef.current = new ChatWebSocket(conversationId, token)
 
     wsRef.current.onMessage((data) => {
-      if (data.type === 'user_message' || data.type === 'assistant_message_chunk') {
-        addMessage({
-          role: data.role,
-          content: data.content || '',
-          id: Date.now(),
-        })
+      if (data.type === 'user_message') {
+        // 前端发送时已经本地 addMessage 过一次，这里忽略回显，避免用户消息重复
+        return
+      } else if (data.type === 'assistant_message_chunk') {
+        const chunk = data.content || ''
+        if (chunk) {
+          assistantChunksRef.current += chunk
+          // 将高频 token 更新合并到每帧一次，避免界面卡顿
+          if (!streamRafRef.current) {
+            streamRafRef.current = requestAnimationFrame(() => {
+              streamRafRef.current = null
+              setAssistantChunks(assistantChunksRef.current)
+            })
+          }
+        }
+      } else if (data.type === 'assistant_message_complete') {
+        const finalText = assistantChunksRef.current
+        if (finalText) {
+          addMessage({
+            role: 'assistant',
+            content: finalText,
+            id: Date.now(),
+          })
+          assistantChunksRef.current = ''
+          setAssistantChunks('')
+        }
+        if (streamRafRef.current) {
+          cancelAnimationFrame(streamRafRef.current)
+          streamRafRef.current = null
+        }
+        setLoading(false)
+      } else if (data.type === 'error') {
+        console.error('WebSocket 错误:', data.content)
+        if (streamRafRef.current) {
+          cancelAnimationFrame(streamRafRef.current)
+          streamRafRef.current = null
+        }
+        setLoading(false)
       }
     })
 
@@ -147,31 +201,179 @@ function ChatPage() {
 
     const messageContent = inputValue
     setInputValue('')
+    
+    addMessage({
+      role: 'user',
+      content: messageContent,
+      id: Date.now(),
+    })
+    
     setLoading(true)
+    assistantChunksRef.current = ''
+    setAssistantChunks('')
+    if (streamRafRef.current) {
+      cancelAnimationFrame(streamRafRef.current)
+      streamRafRef.current = null
+    }
 
     try {
       if (wsRef.current && wsRef.current.ws?.readyState === WebSocket.OPEN) {
         wsRef.current.send(messageContent)
       } else {
-        // 回退到 HTTP API
-        const response = await chatAPI.sendMessage(currentConversation.id, messageContent)
-        addMessage({
-          role: 'user',
-          content: messageContent,
-          id: Date.now(),
-        })
-        addMessage({
-          role: 'assistant',
-          content: response.data.message,
-          id: Date.now() + 1,
-        })
+        console.warn('WebSocket未连接，使用SSE流式回退')
+        await SSEChatService.sendMessageStream(
+          currentConversation.id,
+          messageContent,
+          {
+            onChunk: (chunk) => {
+              if (!chunk) return
+              assistantChunksRef.current += chunk
+              if (!streamRafRef.current) {
+                streamRafRef.current = requestAnimationFrame(() => {
+                  streamRafRef.current = null
+                  setAssistantChunks(assistantChunksRef.current)
+                })
+              }
+            },
+            onComplete: () => {
+              const finalText = assistantChunksRef.current
+              if (finalText) {
+                addMessage({
+                  role: 'assistant',
+                  content: finalText,
+                  id: Date.now() + 1,
+                })
+              }
+              assistantChunksRef.current = ''
+              setAssistantChunks('')
+              if (streamRafRef.current) {
+                cancelAnimationFrame(streamRafRef.current)
+                streamRafRef.current = null
+              }
+              setLoading(false)
+            },
+            onError: (err) => {
+              console.error('SSE 回退失败:', err)
+              if (streamRafRef.current) {
+                cancelAnimationFrame(streamRafRef.current)
+                streamRafRef.current = null
+              }
+              setLoading(false)
+            },
+          },
+          token
+        )
       }
     } catch (error) {
       console.error('发送消息失败:', error)
       alert('发送消息失败')
+      setLoading(false)
+    }
+  }
+
+  const startVoiceInput = () => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      alert('当前浏览器不支持语音识别（SpeechRecognition）')
+      return
+    }
+
+    const recog = new SpeechRecognition()
+    recog.lang = 'zh-CN'
+    recog.interimResults = true
+    recog.continuous = false
+
+    setIsListening(true)
+
+    recog.onresult = (event) => {
+      let text = ''
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        text += event.results[i][0].transcript
+      }
+      setInputValue(text)
+    }
+    recog.onerror = () => setIsListening(false)
+    recog.onend = () => setIsListening(false)
+    recog.start()
+  }
+
+  const speakLastAssistant = () => {
+    if (!window.speechSynthesis) {
+      alert('当前浏览器不支持语音合成（speechSynthesis）')
+      return
+    }
+    const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.content)
+    const text = last?.content || assistantChunksRef.current || ''
+    if (!text) return
+    const utter = new SpeechSynthesisUtterance(text)
+    utter.lang = 'zh-CN'
+    window.speechSynthesis.cancel()
+    window.speechSynthesis.speak(utter)
+  }
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !currentConversation) return
+
+    try {
+      setLoading(true)
+      const res = await mediaAPI.uploadImage(file)
+      const url = res.data?.url
+      if (!url) throw new Error('上传失败：无 url 返回')
+      const publicUrl = API_URL + url
+      // 最小改动：把图片以链接方式加入对话（后续可升级为真正 vision 输入）
+      // 关键：URL 后强制换行，避免用户把中文紧跟在扩展名后导致图片 URL 变形 404
+      setInputValue((prev) => (prev ? `${prev}\n${publicUrl}\n` : `${publicUrl}\n`))
+    } catch (err) {
+      console.error('图片上传失败:', err)
+      alert('图片上传失败')
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const res = await userAPI.uploadAvatar(file)
+      setCurrentUser(res.data)
+    } catch (err) {
+      console.error('头像上传失败:', err)
+      alert('头像上传失败')
+    }
+  }
+
+  const renderMessageContent = (text) => {
+    if (!text) return null
+    // 只匹配到图片扩展名为止，避免把后面紧跟的中文/标点一起当作 URL
+    const urlRegex =
+      /(https?:\/\/[^\s]+\/static\/uploads\/images\/[^\s]+?\.(?:png|jpe?g|webp))|(\/static\/uploads\/images\/[^\s]+?\.(?:png|jpe?g|webp))/gi
+    const matches = [...text.matchAll(urlRegex)]
+    if (matches.length === 0) return text
+
+    const parts = []
+    let lastIndex = 0
+    matches.forEach((m, idx) => {
+      const match = m[0]
+      const start = m.index ?? 0
+      if (start > lastIndex) parts.push(text.slice(lastIndex, start))
+      const src = match.startsWith('http') ? match : `${API_URL}${match}`
+      parts.push(
+        <div key={`img-${idx}`} style={{ marginTop: 8 }}>
+          <img
+            src={src}
+            alt="uploaded"
+            style={{ maxWidth: '240px', borderRadius: 8, display: 'block' }}
+          />
+        </div>
+      )
+      lastIndex = start + match.length
+    })
+    if (lastIndex < text.length) parts.push(text.slice(lastIndex))
+    return <>{parts}</>
   }
 
   return (
@@ -179,7 +381,40 @@ function ChatPage() {
       {/* 侧边栏 */}
       <div className="chat-sidebar">
         <div className="sidebar-header">
-          <h2>AI 陪伴机器人</h2>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <h2>AI 陪伴机器人</h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: '50%',
+                    overflow: 'hidden',
+                    background: '#eee',
+                    border: '1px solid #e0e0e0',
+                    flexShrink: 0,
+                  }}
+                  title={currentUser?.username || ''}
+                >
+                  {currentUser?.avatar_url ? (
+                    <img
+                      src={`${API_URL}${currentUser.avatar_url}`}
+                      alt="avatar"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : null}
+                </div>
+                <label className="btn-small" title="上传头像">
+                  ↑
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarUpload}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+              </div>
+            </div>
         </div>
 
         {/* 角色选择 */}
@@ -237,6 +472,13 @@ function ChatPage() {
 
         {/* 退出按钮 */}
         <div className="sidebar-footer">
+          <button 
+            onClick={() => navigate('/characters')} 
+            className="btn btn-secondary" 
+            style={{ width: '100%', marginBottom: '10px' }}
+          >
+            管理角色
+          </button>
           <button onClick={logout} className="btn btn-secondary" style={{ width: '100%' }}>
             退出登录
           </button>
@@ -255,9 +497,19 @@ function ChatPage() {
             <div className="chat-messages">
               {messages.map((msg, index) => (
                 <div key={index} className={`message message-${msg.role}`}>
-                  <div className="message-content">{msg.content}</div>
+                  <div className="message-content">{renderMessageContent(msg.content)}</div>
                 </div>
               ))}
+              
+              {assistantChunks && (
+                <div className="message message-assistant streaming">
+                  <div className="message-content">
+                    {renderMessageContent(assistantChunks)}
+                    <span className="typing-cursor">▌</span>
+                  </div>
+                </div>
+              )}
+              
               <div ref={messagesEndRef} />
             </div>
 
@@ -276,6 +528,32 @@ function ChatPage() {
                   placeholder="输入消息... (Shift+Enter 换行, Enter 发送)"
                   disabled={loading}
                 />
+                <label className="btn btn-secondary" style={{ padding: '10px 12px' }}>
+                  图片
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageUpload}
+                    style={{ display: 'none' }}
+                    disabled={loading}
+                  />
+                </label>
+                <button
+                  onClick={startVoiceInput}
+                  disabled={loading || isListening}
+                  className="btn btn-secondary"
+                  style={{ padding: '10px 12px' }}
+                >
+                  {isListening ? '听写中' : '语音'}
+                </button>
+                <button
+                  onClick={speakLastAssistant}
+                  disabled={loading}
+                  className="btn btn-secondary"
+                  style={{ padding: '10px 12px' }}
+                >
+                  朗读
+                </button>
                 <button
                   onClick={handleSendMessage}
                   disabled={loading || !inputValue.trim()}

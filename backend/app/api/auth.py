@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Header
 from sqlalchemy.orm import Session
 from datetime import timedelta
 from app.core.database import get_db
@@ -11,7 +11,9 @@ from app.core.security import (
 )
 from app.models.models import User
 from app.schemas.schemas import UserCreate, UserLogin, User as UserSchema, Token
+import logging
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -103,12 +105,34 @@ async def refresh_token(token: str, db: Session = Depends(get_db)):
     }
 
 
-def get_current_user(token: str, db: Session = Depends(get_db)) -> User:
+
+
+def get_current_user(
+    authorization: str = Header(None),
+    db: Session = Depends(get_db)
+) -> User:
     """
-    获取当前用户
+    从 Authorization 头获取当前用户
+    期望格式: Authorization: Bearer <token>
     """
+    if not authorization:
+        logger.warning("缺少 Authorization 头")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="缺少授权头"
+        )
+    
+    if not authorization.startswith("Bearer "):
+        logger.warning(f"无效的授权头格式: {authorization[:20]}...")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的授权头格式，应为 'Bearer <token>'"
+        )
+    
+    token = authorization[7:]  # 去掉 "Bearer " 前缀
     payload = decode_token(token)
     if not payload:
+        logger.warning(f"无效的令牌")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="无效的令牌"
